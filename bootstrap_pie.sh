@@ -11,21 +11,7 @@ script_name="$(basename "$0")"
 ############
 # Functions
 
-write_c () {
-    local content="$1"
-    local file="$2"
-    local tmp="$(mktemp)"
-    printf "%s\n" "$content" | sed 's/^[[:space:]]\+//' > "$tmp"
-    if [ -f "$file" ] && cmp -s "$tmp" "$file"; then
-        rm -f "$tmp"
-        return 1
-    fi
-    mv "$tmp" "$file"
-    chmod 644 "$file"
-    return 0
-}
-
-sed_c () {
+sed_c() {
     local file="$1"
     shift
     local tmp="$(mktemp)"
@@ -35,12 +21,33 @@ sed_c () {
         rm -f "$tmp"
         return 1
     fi
+    echo "Updated $file:"
+    diff -u "$file" "$tmp" | grep -E '^[+-][^+-]' | sed 's/^-/  - /; s/^+/  + /'
     mv "$tmp" "$file"
-    chmod 644 "$file"
     return 0
 }
 
-cat_c () {
+write_c() {
+    local content="$1"
+    local file="$2"
+    local tmp="$(mktemp)"
+    printf "%s\n" "$content" | sed 's/^[[:space:]]\+//' > "$tmp"
+    if [ -f "$file" ] && cmp -s "$tmp" "$file"; then
+        rm -f "$tmp"
+        return 1
+    fi
+    if [ -f "$file" ]; then
+        echo "Updated $file:"
+        diff -u "$file" "$tmp" | grep -E '^[+-][^+-]' | sed 's/^-/  - /; s/^+/  + /'
+    else
+        echo "Created $file"
+    fi
+    mv "$tmp" "$file"
+    return 0
+}
+
+# Like write_c, but keeps indentation
+cat_c() {
     local file="$1"
     local tmp="$(mktemp)"
     cat > "$tmp"
@@ -48,8 +55,13 @@ cat_c () {
         rm -f "$tmp"
         return 1
     fi
+    if [ -f "$file" ]; then
+        echo "Updated $file:"
+        diff -u "$file" "$tmp" | grep -E '^[+-][^+-]' | sed 's/^-/  - /; s/^+/  + /'
+    else
+        echo "Created $file"
+    fi
     mv "$tmp" "$file"
-    chmod 644 "$file"
     return 0
 }
 
@@ -86,64 +98,26 @@ if [ "$script_name" = "bootstrap_pie.sh" ]; then
 
     if [ -d /etc/NetworkManager ]; then
         if write_c "[main]
-                    rc-manager=unmanaged" /etc/NetworkManager/conf.d/98-rc-manager.conf; then
+                    rc-manager=unmanaged" /etc/NetworkManager/conf.d/99-rc-manager.conf; then
             systemctl reload NetworkManager.service
         fi
     fi
 
-    if sed_c /etc/systemd/resolved.conf \
-          -e 's/^\s*#\?\s*DNS=.*/DNS=9.9.9.9/' \
-          -e 's/^\s*#\?\s*MulticastDNS=.*/MulticastDNS=no/' \
-          -e 's/^\s*#\?\s*LLMNR=.*/LLMNR=no/' \
-          -e 's/^\s*#\?\s*DNSStubListener=.*/DNSStubListener=no/'; then
-
+    mkdir -p /etc/systemd/resolved.conf.d
+    FILE_NAME=/etc/systemd/resolved.conf.d/99-resolved.conf
+    if write_c "[Resolve]
+                DNS=9.9.9.9
+                MulticastDNS=no
+                LLMNR=no
+                DNSStubListener=no" "$FILE_NAME"
+    then
+        chmod 644 "$FILE_NAME"
         systemctl restart systemd-resolved
     fi
 
     if [ "$(readlink -f /etc/resolv.conf)" != "/run/systemd/resolve/resolv.conf" ]; then
         rm -f /etc/resolv.conf
         ln -s /run/systemd/resolve/resolv.conf /etc/resolv.conf
-    fi
-
-    #########
-    # Sysctl
-
-    SYSCTL_CHANGED=0
-    write_c "net.ipv4.conf.all.accept_redirects = 0
-             net.ipv4.conf.all.log_martians = 1
-             net.ipv4.conf.all.rp_filter = 2
-             net.ipv4.conf.all.secure_redirects = 0
-             net.ipv4.conf.all.send_redirects = 0
-             net.ipv4.conf.all.shared_media = 0
-             net.ipv4.conf.default.accept_redirects = 0
-             net.ipv4.conf.default.log_martians = 1
-             net.ipv4.conf.default.secure_redirects = 0
-             net.ipv4.conf.default.send_redirects = 0
-             net.ipv4.conf.default.shared_media = 0
-             net.ipv4.ip_local_port_range = 32768 65535
-             net.ipv4.tcp_max_syn_backlog = 4096
-             net.ipv4.tcp_rfc1337 = 1
-             net.sctp.sctp_enable = 0" /etc/sysctl.d/99-network-hardening.conf && SYSCTL_CHANGED=1
-
-    write_c "kernel.kexec_load_disabled = 1
-             kernel.kptr_restrict = 2
-             kernel.sysrq = 0
-             kernel.unprivileged_userns_clone = 0
-             net.core.bpf_jit_harden = 2" /etc/sysctl.d/99-system-hardening.conf && SYSCTL_CHANGED=1
-
-    #######
-    # IPv6
-
-    write_c "net.ipv6.conf.all.disable_ipv6 = 1
-             net.ipv6.conf.default.disable_ipv6 = 1" /etc/sysctl.d/99-disable-ipv6.conf && SYSCTL_CHANGED=1
-
-    ##########
-    # Watches
-
-    write_c "fs.inotify.max_user_watches=482808" /etc/sysctl.d/99-inotify.conf && SYSCTL_CHANGED=1
-
-    if [ "$SYSCTL_CHANGED" -eq 1 ]; then
-        sysctl --system
     fi
 
     #######
@@ -179,7 +153,7 @@ if [ "$script_name" = "bootstrap_pie.sh" ]; then
     # Install
 
     apt install -y \
-      nala git rsync \
+      nala git rsync debsums \
       xrdp xfce4 xfce4-terminal xfce4-genmon-plugin \
       fish fonts-noto-color-emoji \
       fzf fd-find eza bat chafa hexyl \
@@ -213,7 +187,8 @@ if [ "$script_name" = "bootstrap_pie.sh" ]; then
     fi
 
     if write_c "deb [signed-by=/usr/share/keyrings/sublimehq-archive.gpg] https://download.sublimetext.com/ apt/stable/" \
-            /etc/apt/sources.list.d/sublime-text.list; then
+            /etc/apt/sources.list.d/sublime-text.list
+    then
         apt update
         apt install -y sublime-text
     fi
@@ -341,16 +316,6 @@ EOF
         nft -f /etc/nftables.conf
     fi
 
-    ######
-    # Ssh
-
-    if sed_c /etc/ssh/sshd_config \
-          -e 's/^#\?ListenAddress 0\.0\.0\.0.*/ListenAddress 0.0.0.0/' \
-          -e 's/^#\?AddressFamily.*/AddressFamily inet/'; then
-
-        systemctl reload sshd
-    fi
-
     #######
     # Xrdp
 
@@ -359,15 +324,17 @@ EOF
     fi
 
     if sed_c /etc/xrdp/xrdp.ini \
-        -e '0,/^port=3389$/s//port=vsock:\/\/-1:3389/' \
         -e 's/^security_layer=.*/security_layer=rdp/' \
-        -e 's/^crypt_level=.*/crypt_level=none/'
+        -e 's/^crypt_level=.*/crypt_level=none/' \
+        -e 's/^LogLevel=.*/LogLevel=ERROR/' \
+        -e 's/^EnableSyslog=.*/EnableSyslog=false/'
     then
         systemctl restart xrdp
     fi
 
     if sed_c /etc/xrdp/sesman.ini \
-        's/^FuseMountName=.*/FuseMountName=shared-drives/'
+        -e 's/^FuseMountName=.*/FuseMountName=shared-drives/' \
+        -e 's/^LogLevel=.*/LogLevel=ERROR/'
     then
         systemctl restart xrdp-sesman
     fi
@@ -592,10 +559,11 @@ else
 
     fish -c '
       # Init
-      set -Ux DF_NAME "d1-1b"
-      set -Ux DF_MAIL "255606277+d1-1b@users.noreply.github.com"
-      set -Ux DF_ORIGIN "https://d1-1b@github.com/d1-1b/dotfiles.git"
-      set -Ux DF_REPO ~/.local/share/d13
+      set -g DF_NAME "d1-1b"
+      set -g DF_MAIL "255606277+d1-1b@users.noreply.github.com"
+
+      set -U DF_ORIGIN "https://d1-1b@github.com/d1-1b/dotfiles.git"
+      set -U DF_REPO ~/.local/share/d13
 
       # Set username
       git config --global user.name "$DF_NAME"
