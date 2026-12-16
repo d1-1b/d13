@@ -10,58 +10,38 @@ script_name="$(basename "$0")"
 ############
 # Functions
 
+# Write stdin to file $1 if it changed and show the diff; keeps the file's mode, 644 when new
+cat_c() {
+    local file="$1"
+    local tmp
+    tmp="$(mktemp)"
+    cat > "$tmp"
+    if [ -f "$file" ]; then
+        if cmp -s "$tmp" "$file"; then
+            rm -f "$tmp"
+            return 1
+        fi
+        echo "Updated $file:"
+        diff -u "$file" "$tmp" | grep -E '^[+-][^+-]' | sed 's/^-/  - /; s/^+/  + /'
+        chmod --reference="$file" "$tmp"
+    else
+        echo "Created $file"
+        chmod 644 "$tmp"
+    fi
+    mv "$tmp" "$file"
+}
+
+# Like cat_c, but takes content as $1 and strips indentation
+write_c() {
+    printf "%s\n" "$1" | sed 's/^[[:space:]]\+//' | cat_c "$2"
+}
+
+# Run sed expressions on existing file $1 through cat_c
 sed_c() {
     local file="$1"
     shift
-    local tmp="$(mktemp)"
-    cp -p "$file" "$tmp"
-    sed -i "$@" "$tmp"
-    if cmp -s "$tmp" "$file"; then
-        rm -f "$tmp"
-        return 1
-    fi
-    echo "Updated $file:"
-    diff -u "$file" "$tmp" | grep -E '^[+-][^+-]' | sed 's/^-/  - /; s/^+/  + /'
-    mv "$tmp" "$file"
-    return 0
-}
-
-write_c() {
-    local content="$1"
-    local file="$2"
-    local tmp="$(mktemp)"
-    printf "%s\n" "$content" | sed 's/^[[:space:]]\+//' > "$tmp"
-    if [ -f "$file" ] && cmp -s "$tmp" "$file"; then
-        rm -f "$tmp"
-        return 1
-    fi
-    if [ -f "$file" ]; then
-        echo "Updated $file:"
-        diff -u "$file" "$tmp" | grep -E '^[+-][^+-]' | sed 's/^-/  - /; s/^+/  + /'
-    else
-        echo "Created $file"
-    fi
-    mv "$tmp" "$file"
-    return 0
-}
-
-# Like write_c, but keeps indentation
-cat_c() {
-    local file="$1"
-    local tmp="$(mktemp)"
-    cat > "$tmp"
-    if [ -f "$file" ] && cmp -s "$tmp" "$file"; then
-        rm -f "$tmp"
-        return 1
-    fi
-    if [ -f "$file" ]; then
-        echo "Updated $file:"
-        diff -u "$file" "$tmp" | grep -E '^[+-][^+-]' | sed 's/^-/  - /; s/^+/  + /'
-    else
-        echo "Created $file"
-    fi
-    mv "$tmp" "$file"
-    return 0
+    [ -f "$file" ] || return 1
+    sed "$@" "$file" | cat_c "$file"
 }
 
 #######
@@ -103,15 +83,13 @@ if [ "$script_name" = "bootstrap.sh" ]; then
         fi
     fi
 
-    mkdir -p /etc/systemd/resolved.conf.d
-    FILE_NAME=/etc/systemd/resolved.conf.d/99-resolved.conf
+    install -d -m 755 /etc/systemd/resolved.conf.d
     if write_c "[Resolve]
                 DNS=9.9.9.9
                 MulticastDNS=no
                 LLMNR=no
-                DNSStubListener=no" "$FILE_NAME"
+                DNSStubListener=no" /etc/systemd/resolved.conf.d/99-resolved.conf
     then
-        chmod 644 "$FILE_NAME"
         systemctl restart systemd-resolved
     fi
 
@@ -123,14 +101,15 @@ if [ "$script_name" = "bootstrap.sh" ]; then
     #######
     # Boot
 
-    sed -i \
-      -e 's/^GRUB_TIMEOUT=.*/GRUB_TIMEOUT=0/' \
-      -e '/^GRUB_TIMEOUT_STYLE=/d' \
-      -e '/^GRUB_TIMEOUT=0/a GRUB_TIMEOUT_STYLE=menu' \
-      -e 's/^GRUB_CMDLINE_LINUX_DEFAULT=.*/GRUB_CMDLINE_LINUX_DEFAULT="loglevel=6"/' \
-      -e 's/^GRUB_CMDLINE_LINUX=.*/GRUB_CMDLINE_LINUX="ipv6.disable=1"/' \
-      /etc/default/grub
-    update-grub
+    if sed_c /etc/default/grub \
+        -e 's/^GRUB_TIMEOUT=.*/GRUB_TIMEOUT=0/' \
+        -e '/^GRUB_TIMEOUT_STYLE=/d' \
+        -e '/^GRUB_TIMEOUT=0/a GRUB_TIMEOUT_STYLE=menu' \
+        -e 's/^GRUB_CMDLINE_LINUX_DEFAULT=.*/GRUB_CMDLINE_LINUX_DEFAULT="loglevel=6"/' \
+        -e 's/^GRUB_CMDLINE_LINUX=.*/GRUB_CMDLINE_LINUX="ipv6.disable=1"/'
+    then
+        update-grub
+    fi
 
     #######
     # Motd
@@ -149,9 +128,10 @@ if [ "$script_name" = "bootstrap.sh" ]; then
         sed -i 's/^# *en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' /etc/locale.gen
         sed -i 's/^# *sv_SE.UTF-8 UTF-8/sv_SE.UTF-8 UTF-8/' /etc/locale.gen
         locale-gen
-        update-locale LANG=en_US.UTF-8 LC_ALL= LC_TIME=sv_SE.UTF-8
-        localectl set-x11-keymap se
     fi
+
+    update-locale LANG=en_US.UTF-8 LC_ALL= LC_TIME=sv_SE.UTF-8
+    localectl set-x11-keymap se
 
     ##########
     # Install
@@ -179,7 +159,7 @@ if [ "$script_name" = "bootstrap.sh" ]; then
     # Lolcat-cc
     if [ ! -x /usr/local/bin/lolcat ]; then
         wget -q https://github.com/n-ham/lolcat-cc/releases/download/v1.0.1/lolcat-cc \
-         -O /usr/local/bin/lolcat
+             -O /usr/local/bin/lolcat
         chmod +x /usr/local/bin/lolcat
     fi
 
@@ -190,7 +170,8 @@ if [ "$script_name" = "bootstrap.sh" ]; then
     fi
 
     if write_c "deb [signed-by=/usr/share/keyrings/sublimehq-archive.gpg] https://download.sublimetext.com/ apt/stable/" \
-            /etc/apt/sources.list.d/sublime-text.list; then
+            /etc/apt/sources.list.d/sublime-text.list
+    then
         apt update
         apt install -y sublime-text
     fi
@@ -214,7 +195,7 @@ table inet filter {
     }
 
     set admin_services {
-        type ifname . inet_proto . inet_service;
+        type inet_proto . inet_service;
         flags constant;
         elements = {
             tcp . 22,
@@ -287,12 +268,12 @@ EOF
 
     if sed_c /etc/xrdp/sesman.ini \
         -e 's/^FuseMountName=.*/FuseMountName=shared-drives/' \
-        -e 's/^LogLevel=.*/LogLevel=CORE/'
+        -e 's/^LogLevel=.*/LogLevel=ERROR/'
     then
         systemctl restart xrdp-sesman
     fi
 
-    echo hv_sock > /etc/modules-load.d/hv_sock.conf
+    write_c "hv_sock" /etc/modules-load.d/hv_sock.conf
 
     ###########
     # Ethernet
@@ -309,8 +290,8 @@ EOF
                 [Network]
                 LinkLocalAddressing=no
                 IPv6AcceptRA=no
-                DHCP=ipv4" /etc/systemd/network/00-eth0.network; then
-
+                DHCP=ipv4" /etc/systemd/network/00-eth0.network
+    then
         systemctl enable systemd-networkd --now
 
         ETH0_SET=1
@@ -356,32 +337,33 @@ else
     # Clear panel defaults
     rm -rf ~/.config/xfce4/panel
 
+    # Downloads go to a temp folder, removed on exit
+    tmp_dir="$(mktemp -d)"
+    trap 'rm -rf "$tmp_dir"' EXIT
+
     ########
     # Fonts
 
     mkdir -p ~/.local/share/fonts
-    wget -O Hack.zip https://github.com/ryanoasis/nerd-fonts/releases/latest/download/Hack.zip
-    unzip -oq Hack.zip 'HackNerdFont-Regular.ttf' -d ~/.local/share/fonts
-    unzip -oq Hack.zip 'HackNerdFontMono-Regular.ttf' -d ~/.local/share/fonts
-    rm Hack.zip
+    wget -O "$tmp_dir/Hack.zip" https://github.com/ryanoasis/nerd-fonts/releases/latest/download/Hack.zip
+    unzip -oq "$tmp_dir/Hack.zip" 'HackNerdFont-Regular.ttf' 'HackNerdFontMono-Regular.ttf' -d ~/.local/share/fonts
     fc-cache -f
 
     #########
     # Themes
 
     mkdir -p ~/.themes
-    wget -O Sweet.tar.xz https://github.com/EliverLara/Sweet/releases/download/v6.0/Sweet-mars-v40.tar.xz
-    tar -xf Sweet.tar.xz -C ~/.themes
-    rm Sweet.tar.xz
+    wget -O "$tmp_dir/Sweet.tar.xz" https://github.com/EliverLara/Sweet/releases/download/v6.0/Sweet-mars-v40.tar.xz
+    tar -xf "$tmp_dir/Sweet.tar.xz" -C ~/.themes
 
     ########
     # Icons
 
     mkdir -p ~/.icons
-    wget -O candy.zip https://github.com/EliverLara/candy-icons/archive/refs/heads/master.zip
-    unzip -oq candy.zip -d ~/.icons
-    mv ~/.icons/candy-icons-master ~/.icons/candy-icons
-    rm candy.zip
+    wget -O "$tmp_dir/candy.zip" https://github.com/EliverLara/candy-icons/archive/refs/heads/master.zip
+    unzip -oq "$tmp_dir/candy.zip" -d "$tmp_dir"
+    rm -rf ~/.icons/candy-icons
+    mv "$tmp_dir/candy-icons-master" ~/.icons/candy-icons
 
     gtk-update-icon-cache -f ~/.icons/candy-icons
 
@@ -418,7 +400,7 @@ else
 
       # Initial sync
       sync_from_repo
-    '
+    ' || exit 1
 
     #######
     # Fish

@@ -11,59 +11,40 @@ script_name="$(basename "$0")"
 ############
 # Functions
 
+# Write stdin to file $1 if it changed and show the diff; keeps the file's mode, 644 when new
+cat_c() {
+    local file="$1"
+    local tmp
+    tmp="$(mktemp)"
+    cat > "$tmp"
+    if [ -f "$file" ]; then
+        if cmp -s "$tmp" "$file"; then
+            rm -f "$tmp"
+            return 1
+        fi
+        echo "Updated $file:"
+        diff -u "$file" "$tmp" | grep -E '^[+-][^+-]' | sed 's/^-/  - /; s/^+/  + /'
+        chmod --reference="$file" "$tmp"
+    else
+        echo "Created $file"
+        chmod 644 "$tmp"
+    fi
+    mv "$tmp" "$file"
+}
+
+# Like cat_c, but takes content as $1 and strips indentation
+write_c() {
+    printf "%s\n" "$1" | sed 's/^[[:space:]]\+//' | cat_c "$2"
+}
+
+# Run sed expressions on existing file $1 through cat_c
 sed_c() {
     local file="$1"
     shift
-    local tmp="$(mktemp)"
-    cp -p "$file" "$tmp"
-    sed -i "$@" "$tmp"
-    if cmp -s "$tmp" "$file"; then
-        rm -f "$tmp"
-        return 1
-    fi
-    echo "Updated $file:"
-    diff -u "$file" "$tmp" | grep -E '^[+-][^+-]' | sed 's/^-/  - /; s/^+/  + /'
-    mv "$tmp" "$file"
-    return 0
+    [ -f "$file" ] || return 1
+    sed "$@" "$file" | cat_c "$file"
 }
 
-write_c() {
-    local content="$1"
-    local file="$2"
-    local tmp="$(mktemp)"
-    printf "%s\n" "$content" | sed 's/^[[:space:]]\+//' > "$tmp"
-    if [ -f "$file" ] && cmp -s "$tmp" "$file"; then
-        rm -f "$tmp"
-        return 1
-    fi
-    if [ -f "$file" ]; then
-        echo "Updated $file:"
-        diff -u "$file" "$tmp" | grep -E '^[+-][^+-]' | sed 's/^-/  - /; s/^+/  + /'
-    else
-        echo "Created $file"
-    fi
-    mv "$tmp" "$file"
-    return 0
-}
-
-# Like write_c, but keeps indentation
-cat_c() {
-    local file="$1"
-    local tmp="$(mktemp)"
-    cat > "$tmp"
-    if [ -f "$file" ] && cmp -s "$tmp" "$file"; then
-        rm -f "$tmp"
-        return 1
-    fi
-    if [ -f "$file" ]; then
-        echo "Updated $file:"
-        diff -u "$file" "$tmp" | grep -E '^[+-][^+-]' | sed 's/^-/  - /; s/^+/  + /'
-    else
-        echo "Created $file"
-    fi
-    mv "$tmp" "$file"
-    return 0
-}
 
 #######
 # MAIN
@@ -98,20 +79,19 @@ if [ "$script_name" = "bootstrap_pie.sh" ]; then
 
     if [ -d /etc/NetworkManager ]; then
         if write_c "[main]
-                    rc-manager=unmanaged" /etc/NetworkManager/conf.d/99-rc-manager.conf; then
+                    rc-manager=unmanaged" /etc/NetworkManager/conf.d/99-rc-manager.conf
+        then
             systemctl reload NetworkManager.service
         fi
     fi
 
-    mkdir -p /etc/systemd/resolved.conf.d
-    FILE_NAME=/etc/systemd/resolved.conf.d/99-resolved.conf
+    install -d -m 755 /etc/systemd/resolved.conf.d
     if write_c "[Resolve]
                 DNS=9.9.9.9
                 MulticastDNS=no
                 LLMNR=no
-                DNSStubListener=no" "$FILE_NAME"
+                DNSStubListener=no" /etc/systemd/resolved.conf.d/99-resolved.conf
     then
-        chmod 644 "$FILE_NAME"
         systemctl restart systemd-resolved
     fi
 
@@ -123,10 +103,10 @@ if [ "$script_name" = "bootstrap_pie.sh" ]; then
     #######
     # Boot
 
-    sed -i \
+    sed_c /boot/firmware/cmdline.txt \
       -e 's/quiet splash //' \
-      -e '/loglevel=6/!s/$/ loglevel=6 ipv6.disable=1/' \
-      /boot/firmware/cmdline.txt
+      -e '/loglevel=6/!s/$/ loglevel=6/' \
+      -e '/ipv6\.disable=1/!s/$/ ipv6.disable=1/'
 
     #######
     # Motd
@@ -145,9 +125,10 @@ if [ "$script_name" = "bootstrap_pie.sh" ]; then
         sed -i 's/^# *en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' /etc/locale.gen
         sed -i 's/^# *sv_SE.UTF-8 UTF-8/sv_SE.UTF-8 UTF-8/' /etc/locale.gen
         locale-gen
-        update-locale LANG=en_US.UTF-8 LC_ALL= LC_TIME=sv_SE.UTF-8
-        localectl set-x11-keymap se
     fi
+
+    update-locale LANG=en_US.UTF-8 LC_ALL= LC_TIME=sv_SE.UTF-8
+    localectl set-x11-keymap se
 
     ##########
     # Install
@@ -470,8 +451,8 @@ EOF
                 [Network]
                 LinkLocalAddressing=no
                 IPv6AcceptRA=no
-                DHCP=ipv4" /etc/systemd/network/00-eth0.network; then
-
+                DHCP=ipv4" /etc/systemd/network/00-eth0.network
+    then
         systemctl enable systemd-networkd --now
 
         ETH0_SET=1
@@ -525,32 +506,33 @@ else
     # Clear panel defaults
     rm -rf ~/.config/xfce4/panel
 
+    # Downloads go to a temp folder, removed on exit
+    tmp_dir="$(mktemp -d)"
+    trap 'rm -rf "$tmp_dir"' EXIT
+
     ########
     # Fonts
 
     mkdir -p ~/.local/share/fonts
-    wget -O Hack.zip https://github.com/ryanoasis/nerd-fonts/releases/latest/download/Hack.zip
-    unzip -oq Hack.zip 'HackNerdFont-Regular.ttf' -d ~/.local/share/fonts
-    unzip -oq Hack.zip 'HackNerdFontMono-Regular.ttf' -d ~/.local/share/fonts
-    rm Hack.zip
+    wget -O "$tmp_dir/Hack.zip" https://github.com/ryanoasis/nerd-fonts/releases/latest/download/Hack.zip
+    unzip -oq "$tmp_dir/Hack.zip" 'HackNerdFont-Regular.ttf' 'HackNerdFontMono-Regular.ttf' -d ~/.local/share/fonts
     fc-cache -f
 
     #########
     # Themes
 
     mkdir -p ~/.themes
-    wget -O Sweet.tar.xz https://github.com/EliverLara/Sweet/releases/download/v6.0/Sweet-mars-v40.tar.xz
-    tar -xf Sweet.tar.xz -C ~/.themes
-    rm Sweet.tar.xz
+    wget -O "$tmp_dir/Sweet.tar.xz" https://github.com/EliverLara/Sweet/releases/download/v6.0/Sweet-mars-v40.tar.xz
+    tar -xf "$tmp_dir/Sweet.tar.xz" -C ~/.themes
 
     ########
     # Icons
 
     mkdir -p ~/.icons
-    wget -O candy.zip https://github.com/EliverLara/candy-icons/archive/refs/heads/master.zip
-    unzip -oq candy.zip -d ~/.icons
-    mv ~/.icons/candy-icons-master ~/.icons/candy-icons
-    rm candy.zip
+    wget -O "$tmp_dir/candy.zip" https://github.com/EliverLara/candy-icons/archive/refs/heads/master.zip
+    unzip -oq "$tmp_dir/candy.zip" -d "$tmp_dir"
+    rm -rf ~/.icons/candy-icons
+    mv "$tmp_dir/candy-icons-master" ~/.icons/candy-icons
 
     gtk-update-icon-cache -f ~/.icons/candy-icons
 
@@ -587,7 +569,7 @@ else
 
       # Initial sync
       sync_from_repo
-    '
+    ' || exit 1
 
     #######
     # Fish
