@@ -396,7 +396,7 @@ else
       end
 
       # Load dotfiles
-      source "$DF_REPO/.setup/dotfiles.fish"
+      source "$DF_REPO/.config/fish/conf.d/dotfiles.fish"
 
       # Initial sync
       sync_from_repo
