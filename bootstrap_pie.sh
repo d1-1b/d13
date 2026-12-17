@@ -578,6 +578,6 @@ else
         chsh -s /usr/bin/fish "$USER"
     fi
 
-    read -p "Press Enter to logout: " _
-    xfce4-session-logout -l
+    read -p "Press Enter to poweroff: " _
+    systemctl poweroff
 fi
