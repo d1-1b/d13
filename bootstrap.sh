@@ -10,7 +10,7 @@ script_name="$(basename "$0")"
 ############
 # Functions
 
-# Write stdin to file $1 if it changed and show the diff; keeps the file's mode, 644 when new
+# Write stdin to $1 only on change; preserve permissions on update, 644 on create
 cat_c() {
     local file="$1"
     local tmp
@@ -36,7 +36,7 @@ write_c() {
     printf "%s\n" "$1" | sed 's/^[[:space:]]\+//' | cat_c "$2"
 }
 
-# Run sed expressions on existing file $1 through cat_c
+# Apply sed expressions to $1 via cat_c
 sed_c() {
     local file="$1"
     shift
